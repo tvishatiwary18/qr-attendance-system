@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+
+  <style>
+    body { font-family: Arial; text-align: center; background: #f5f5f5; }
+    .card { background: white; padding: 20px; margin: 20px auto; width: 380px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1);}
+    button { padding: 10px 20px; margin: 10px; border-radius: 8px; border: none; color: white;}
+    .green { background: #4CAF50; }
+    .red { background: #e53935; }
+    input { padding: 10px; width: 220px; }
+    #reader { width: 300px; margin: auto; }
+  </style>
+</head>
+
+<body>
+
+<h1>QR Attendance System</h1>
+
+<div class="card">
+  <input id="manualInput" placeholder="Enter ID">
+  <br>
+  <button class="green" onclick="manualSubmit()">Submit</button>
+</div>
+
+<div class="card">
+  <button class="green" onclick="startCamera()">Start Camera</button>
+  <button class="red" onclick="stopCamera()">Stop Camera</button>
+</div>
+
+<div id="reader"></div>
+
+<div class="card">
+  <div id="result"></div>
+  <div id="qrBox"></div>
+</div>
+<button class="green" onclick="
+  let d = document.getElementById('sessionList');
+  if(d.style.display === 'none') {
+    d.style.display = 'block';
+    this.textContent = ' Hide Logs';
+  } else {
+    d.style.display = 'none';
+    this.textContent = ' Show Logs';
+  }
+"> Hide Logs</button>
+</div>
+<div class="card">
+  <h3>Dashboard</h3>
+  <div id="stats"></div>
+  <div id="activeList"></div>
+  <div id="sessionList"></div>
+</div>
+
+<script>
+
+let html5QrCode;
+
+// manual
+function manualSubmit() {
+  let id = document.getElementById("manualInput").value.trim();
+  if (!id) return;
+  sendToBackend(id);
+}
+
+// send
+function sendToBackend(data) {
+  google.script.run
+    .withSuccessHandler(showResult)
+    .processAttendance(data);
+}
+
+// result
+function showResult(res) {
+  let data = JSON.parse(res);
+
+  if (data.error) {
+    document.getElementById("result").innerHTML = `<span style="color:red">${data.error}</span>`;
+    return;
+  }
+
+  let text = data.status === "IN"
+    ? `🟢 IN at ${data.time}`
+    : `🔴 OUT at ${data.time}<br>⏱ ${data.duration}`;
+
+  document.getElementById("result").innerHTML =
+    `<b>${data.name}</b><br>${text}`;
+
+  let qrData = `${data.name} | ${data.status} | ${data.time} ${data.duration || ""}`;
+
+  document.getElementById("qrBox").innerHTML =
+    `<img src="https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(qrData)}">`;
+
+  loadDashboard();
+}
+
+// camera
+function startCamera() {
+  if (html5QrCode) return;
+
+  // Check if camera API even exists
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    document.getElementById("result").innerHTML =
+      `<span style="color:red">❌ Camera blocked by browser.<br>
+       Use <b>Manual ID entry</b> above instead.</span>`;
+    return;
+  }
+
+  html5QrCode = new Html5Qrcode("reader");
+
+  html5QrCode.start(
+    { facingMode: "environment" },
+    { fps: 10, qrbox: 250 },
+    (decodedText) => {
+      html5QrCode.stop().then(() => { html5QrCode = null; });
+
+      document.getElementById("result").innerHTML =
+        `<span style="color:gray">📍 Getting location...</span>`;
+
+      if (!navigator.geolocation) {
+        sendToBackend(decodedText);
+        return;
+      }
+
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          let payload = {
+            id: decodedText,
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude
+          };
+          sendToBackend(JSON.stringify(payload));
+        },
+        () => sendToBackend(decodedText),
+        { timeout: 5000, maximumAge: 60000, enableHighAccuracy: false }
+      );
+    },
+    (err) => { /* ignore per-frame scan errors */ }
+  ).catch((err) => {
+    html5QrCode = null;
+    let reason = "Permission denied by browser.";
+    if (err && err.toString().includes("NotAllowed")) {
+      reason = "Camera permission was denied.";
+    } else if (err && err.toString().includes("NotFound")) {
+      reason = "No camera found on this device.";
+    } else if (err && err.toString().includes("NotSupported")) {
+      reason = "Camera not supported in this view.";
+    }
+    document.getElementById("result").innerHTML = `
+      <div style="color:red; font-size:15px">❌ Camera Access Failed</div>
+      <div style="color:#555; font-size:13px; margin-top:6px">${reason}</div>
+      <div style="color:#888; font-size:12px; margin-top:8px">
+        ➡️ Click <b>"Open App in New Tab"</b> below and try again,<br>
+        or use <b>Manual ID Entry</b> above.
+      </div>`;
+  });
+}
+
+function stopCamera() {
+  if (html5QrCode) {
+    html5QrCode.stop();
+    html5QrCode = null;
+  }
+}
+
+// dashboard
+function loadDashboard() {
+  google.script.run.withSuccessHandler(renderDashboard).getDashboardData();
+}
+
+function renderDashboard(res) {
+  let data = JSON.parse(res);
+
+  document.getElementById("stats").innerHTML =
+    `<b>Active: ${data.active.length}</b> | Sessions Today: ${data.sessions.length}`;
+
+  document.getElementById("activeList").innerHTML = data.active.length
+    ? `<div style="margin:8px 0; padding:8px; background:#e8f5e9; border-radius:8px; border-left:4px solid #4CAF50">
+        <b style="color:#2e7d32">🟢 Currently Inside</b><br>
+        ${data.active.map(u => `<span style="color:#1b5e20">👤 ${u.name}</span>`).join("<br>")}
+       </div>`
+    : `<div style="color:gray; font-size:13px">No one currently inside</div>`;
+
+  document.getElementById("sessionList").innerHTML = data.sessions.length
+    ? `<div style="margin:8px 0; padding:8px; background:#f3f4f6; border-radius:8px; border-left:4px solid #9e9e9e">
+        <b style="color:#555">📋 Completed Sessions</b><br><br>
+        ${data.sessions.map(s =>
+          `<div style="margin-bottom:8px; padding:6px; background:white; border-radius:6px; font-size:13px">
+            <b>${s.name}</b><br>
+            <span style="color:green">IN: ${s.in}</span> → <span style="color:red">OUT: ${s.out}</span><br>
+            <span style="color:#888">⏱ ${s.duration}</span>
+          </div>`
+        ).join("")}
+       </div>`
+    : `<div style="color:gray; font-size:13px">No completed sessions today</div>`;
+}
+
+setInterval(loadDashboard, 5000);
+window.onload = loadDashboard;
+
+</script>
+
+</body>
+</html>
